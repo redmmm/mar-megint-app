@@ -11,6 +11,8 @@ interface VideoCardProps {
 }
 
 export const VideoCard = ({ video, variant = 'a', featured = false }: VideoCardProps) => {
+  const isComingSoon = video.tags?.includes('coming-soon') ?? false;
+
   const handleClick = () => {
     if (video.id.startsWith('mock')) {
       return;
@@ -36,9 +38,19 @@ export const VideoCard = ({ video, variant = 'a', featured = false }: VideoCardP
           alt={video.title}
           className="w-full h-full object-cover transition-transform duration-600 group-hover:scale-105"
         />
+
+        {/* Coming Soon / Premiere PNG overlay */}
+        {isComingSoon && (
+          <img
+            src={`${import.meta.env.BASE_URL}coming-soon-overlay.png`}
+            alt=""
+            aria-hidden="true"
+            className="absolute inset-0 w-full h-full object-cover scale-110 pointer-events-none select-none z-10"
+          />
+        )}
         
         {/* Play overlay */}
-        <div className="absolute inset-0 bg-black/40 backdrop-blur-[2px] opacity-0 group-hover:opacity-100 transition-all duration-350 flex items-center justify-center">
+        <div className="absolute inset-0 z-20 bg-black/40 backdrop-blur-[2px] opacity-0 group-hover:opacity-100 transition-all duration-350 flex items-center justify-center">
           <div className={cn(
             'w-16 h-16 rounded-full flex items-center justify-center transition-all duration-400 group-hover:scale-110 active:scale-95',
             'premium-glass border border-white/25 text-white shadow-2xl backdrop-blur-xl',

@@ -34,6 +34,16 @@ export default defineConfig(() => ({
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         },
       },
+      '/api/youtube-player': {
+        target: 'https://www.youtube.com',
+        changeOrigin: true,
+        rewrite: () => '/youtubei/v1/player?prettyPrint=false',
+        headers: {
+          'Origin': 'https://www.youtube.com',
+          'Referer': 'https://www.youtube.com/',
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        },
+      },
     },
   },
   build: {

@@ -6,6 +6,8 @@ const decodeHtml = (html: string) => {
   return new DOMParser().parseFromString(html, 'text/html').body.textContent || '';
 };
 
+export type VideoTag = 'coming-soon';
+
 export interface YouTubeVideo {
   id: string;
   title: string;
@@ -13,6 +15,7 @@ export interface YouTubeVideo {
   thumbnail: string;
   publishedAt: string;
   channelTitle: string;
+  tags?: VideoTag[];
 }
 
 export interface YouTubeChannel {
@@ -411,6 +414,112 @@ const fetchViaRss2Json = async (channelId: string): Promise<YouTubeVideo[] | nul
   }
 };
 
+const PREMIERE_CHECK_LIMIT = 8;
+
+/**
+ * Check via Vite dev proxy (/api/youtube-player -> youtubei/v1/player) whether a video is an upcoming premiere.
+ * Returns null if the proxy endpoint is unavailable (e.g., static production hosting).
+ */
+const checkPremiereViaPlayerProxy = async (videoId: string): Promise<boolean | null> => {
+  try {
+    const response = await fetch('/api/youtube-player', {
+      method: 'POST',
+      signal: AbortSignal.timeout(4000),
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        context: {
+          client: {
+            clientName: 'WEB',
+            clientVersion: '2.20251201.00.00',
+          },
+        },
+        videoId,
+      }),
+    });
+
+    if (!response.ok) {
+      return null;
+    }
+
+    const data = await response.json();
+    const videoDetails = data?.videoDetails;
+    if (!videoDetails) {
+      return null;
+    }
+
+    return videoDetails.isUpcoming === true && videoDetails.isLiveContent !== true;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Fallback check via CORS proxy on the watch page HTML for static builds without /api/youtube-player.
+ */
+const checkPremiereViaWatchCors = async (videoId: string): Promise<boolean> => {
+  try {
+    const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
+    const response = await fetch(`https://api.allorigins.win/raw?url=${encodeURIComponent(watchUrl)}`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(5000),
+    });
+
+    if (!response.ok) {
+      return false;
+    }
+
+    const html = await response.text();
+    const upcomingIdx = html.indexOf('"isUpcoming":true');
+    if (upcomingIdx === -1) {
+      return false;
+    }
+
+    const nearbySnippet = html.slice(Math.max(0, upcomingIdx - 100), upcomingIdx + 400);
+    return !nearbySnippet.includes('"isLiveContent":true');
+  } catch {
+    return false;
+  }
+};
+
+const checkIsComingSoonPremiere = async (videoId: string): Promise<boolean> => {
+  const proxyResult = await checkPremiereViaPlayerProxy(videoId);
+  if (proxyResult !== null) {
+    return proxyResult;
+  }
+  if (import.meta.env.DEV) {
+    return false;
+  }
+  return checkPremiereViaWatchCors(videoId);
+};
+
+/**
+ * Enrich the latest videos with the internal 'coming-soon' tag when they are scheduled premieres.
+ */
+const enrichWithPremiereTags = async (videos: YouTubeVideo[]): Promise<YouTubeVideo[]> => {
+  if (!videos || videos.length === 0) {
+    return videos;
+  }
+
+  const head = videos.slice(0, PREMIERE_CHECK_LIMIT);
+  const tail = videos.slice(PREMIERE_CHECK_LIMIT);
+
+  const enrichedHead = await Promise.all(
+    head.map(async (video) => {
+      const isComingSoon = await checkIsComingSoonPremiere(video.id);
+      const otherTags = (video.tags || []).filter((tag) => tag !== 'coming-soon');
+      const tags: VideoTag[] = isComingSoon ? [...otherTags, 'coming-soon'] : otherTags;
+      return {
+        ...video,
+        tags,
+      };
+    })
+  );
+
+  return [...enrichedHead, ...tail];
+};
+
 /**
  * Multi-layer fetchVideos:
  * 1. Try local dev proxy (if on localhost / Vite dev server)
@@ -423,36 +532,44 @@ const fetchViaRss2Json = async (channelId: string): Promise<YouTubeVideo[] | nul
  * Guarantees that valid videos are NEVER wiped out with an empty state and new videos are fetched immediately.
  */
 export const fetchVideos = async (channelId: string): Promise<YouTubeVideo[]> => {
+  let freshVideos: YouTubeVideo[] | null = null;
+
   // 1. Try Vite dev proxy first if in development mode
   if (import.meta.env.DEV) {
     const devVideos = await fetchViaDevProxy(channelId);
     if (devVideos && devVideos.length > 0) {
-      setCachedVideos(channelId, devVideos);
-      return devVideos;
+      freshVideos = devVideos;
     }
   }
 
   // 2. Try direct CORS proxies (fast, reliable Atom XML parsing from YouTube)
-  const corsVideos = await fetchViaCorsProxy(channelId);
-  if (corsVideos && corsVideos.length > 0) {
-    setCachedVideos(channelId, corsVideos);
-    return corsVideos;
+  if (!freshVideos) {
+    const corsVideos = await fetchViaCorsProxy(channelId);
+    if (corsVideos && corsVideos.length > 0) {
+      freshVideos = corsVideos;
+    }
   }
 
   // 3. Try rss2json API
-  const rss2JsonVideos = await fetchViaRss2Json(channelId);
-  if (rss2JsonVideos && rss2JsonVideos.length > 0) {
-    setCachedVideos(channelId, rss2JsonVideos);
-    return rss2JsonVideos;
+  if (!freshVideos) {
+    const rss2JsonVideos = await fetchViaRss2Json(channelId);
+    if (rss2JsonVideos && rss2JsonVideos.length > 0) {
+      freshVideos = rss2JsonVideos;
+    }
   }
 
   // 4. If running in production but Vite dev proxy wasn't tried, attempt it as secondary fallback (e.g. if served locally or preview)
-  if (!import.meta.env.DEV) {
+  if (!freshVideos && !import.meta.env.DEV) {
     const devProxyFallback = await fetchViaDevProxy(channelId);
     if (devProxyFallback && devProxyFallback.length > 0) {
-      setCachedVideos(channelId, devProxyFallback);
-      return devProxyFallback;
+      freshVideos = devProxyFallback;
     }
+  }
+
+  if (freshVideos && freshVideos.length > 0) {
+    const enriched = await enrichWithPremiereTags(freshVideos);
+    setCachedVideos(channelId, enriched);
+    return enriched;
   }
 
   // 5. Network failed or offline: Fallback to persistent localStorage cache
