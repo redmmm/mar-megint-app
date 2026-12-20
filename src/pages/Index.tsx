@@ -1,15 +1,32 @@
+import { useEffect } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { ChannelCard } from '@/components/ChannelCard';
 import DotGrid from '@/components/DotGrid';
 import { Footer } from '@/components/Footer';
 import { useSEO } from '@/hooks/useSEO';
+import { prefetchYouTubeChannels } from '@/hooks/useYouTubeData';
 
 const Index = () => {
+  const queryClient = useQueryClient();
+
   useSEO({
     title: 'Már Megint Hub & Győr Skate Map',
     description: 'A hivatalos Már Megint Hub és Győr Skate Map. Fedezd fel Győr legjobb gördeszkás helyeit, street spotjait, skateparkjait, a legújabb videókat és gördeszkás időjárást!',
     keywords: 'már megint hub, győr skatemap, győri skate map, skatemap győr, győr gördeszka, győri skatepark, skate spotok győr, már megint, már megint játszunk, marmegint hub',
     ogTitle: 'Már Megint Hub & Győr Skate Map',
   });
+
+  useEffect(() => {
+    const startPrefetch = () => prefetchYouTubeChannels(queryClient);
+
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      const idleId = window.requestIdleCallback(startPrefetch, { timeout: 1500 });
+      return () => window.cancelIdleCallback(idleId);
+    }
+
+    const timerId = window.setTimeout(startPrefetch, 300);
+    return () => window.clearTimeout(timerId);
+  }, [queryClient]);
 
   return (
     <div className="min-h-screen relative flex items-center justify-center">

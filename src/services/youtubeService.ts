@@ -145,38 +145,37 @@ export const FALLBACK_VIDEOS: Record<string, YouTubeVideo[]> = {
 const CACHE_PREFIX = 'mma_yt_cache_v2_';
 export const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes cache freshness
 
-interface CachedVideoPayload {
+export interface CachedVideoPayload {
   timestamp: number;
   videos: YouTubeVideo[];
 }
 
 /**
- * Retrieve cached videos from localStorage
- * @param maxAgeMs Maximum allowed age of cache in ms (default 5 min). Pass Infinity to accept any cached data.
+ * Retrieve cached videos along with their timestamp from localStorage.
+ * Legacy v1 entries without a timestamp are returned with timestamp 0 (considered stale).
  */
-export const getCachedVideos = (channelId: string, maxAgeMs = CACHE_TTL_MS): YouTubeVideo[] | null => {
+export const getCachedEntry = (channelId: string): CachedVideoPayload | null => {
   try {
     const raw = localStorage.getItem(`${CACHE_PREFIX}${channelId}`);
     if (raw) {
       const parsed: CachedVideoPayload = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.videos) && parsed.videos.length > 0) {
-        if (typeof parsed.timestamp === 'number') {
-          const age = Date.now() - parsed.timestamp;
-          if (age <= maxAgeMs) {
-            return parsed.videos;
-          }
-        } else if (maxAgeMs === Infinity) {
-          return parsed.videos;
-        }
+        return {
+          timestamp: typeof parsed.timestamp === 'number' ? parsed.timestamp : 0,
+          videos: parsed.videos,
+        };
       }
     }
 
-    // Check legacy v1 cache if allowed
+    // Check legacy v1 cache
     const legacyRaw = localStorage.getItem(`mma_yt_cache_${channelId}`);
-    if (legacyRaw && maxAgeMs === Infinity) {
+    if (legacyRaw) {
       const legacyParsed = JSON.parse(legacyRaw);
       if (Array.isArray(legacyParsed) && legacyParsed.length > 0) {
-        return legacyParsed;
+        return {
+          timestamp: 0,
+          videos: legacyParsed,
+        };
       }
     }
 
@@ -185,6 +184,17 @@ export const getCachedVideos = (channelId: string, maxAgeMs = CACHE_TTL_MS): You
     console.warn('Failed to parse cached YouTube videos:', err);
     return null;
   }
+};
+
+/**
+ * Retrieve cached videos from localStorage
+ * @param maxAgeMs Maximum allowed age of cache in ms (default 5 min). Pass Infinity to accept any cached data.
+ */
+export const getCachedVideos = (channelId: string, maxAgeMs = CACHE_TTL_MS): YouTubeVideo[] | null => {
+  const entry = getCachedEntry(channelId);
+  if (!entry) return null;
+  if (maxAgeMs === Infinity) return entry.videos;
+  return Date.now() - entry.timestamp <= maxAgeMs ? entry.videos : null;
 };
 
 /**
@@ -307,12 +317,24 @@ const fetchViaDevProxy = async (channelId: string): Promise<YouTubeVideo[] | nul
 };
 
 /**
- * Fetch videos using public CORS proxies for direct official YouTube Atom feeds (for production)
+ * Normalize RSS date strings (e.g. rss2json's "YYYY-MM-DD HH:mm:ss") to ISO-8601
+ * so Date parsing works reliably across all browsers including Safari.
+ */
+const normalizePublishedAt = (dateStr?: string): string => {
+  if (!dateStr) return new Date().toISOString();
+  const trimmed = dateStr.trim();
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(trimmed)) {
+    return `${trimmed.replace(' ', 'T')}Z`;
+  }
+  return trimmed;
+};
+
+/**
+ * Fetch videos using public CORS proxy for direct official YouTube Atom feeds (fallback)
  */
 const fetchViaCorsProxy = async (channelId: string): Promise<YouTubeVideo[] | null> => {
   const rssUrl = `https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`;
   const proxyEndpoints = [
-    `https://cors-anywhere.fly.dev/${rssUrl}`,
     `https://api.allorigins.win/raw?url=${encodeURIComponent(rssUrl)}`,
   ];
 
@@ -320,7 +342,7 @@ const fetchViaCorsProxy = async (channelId: string): Promise<YouTubeVideo[] | nu
     try {
       const response = await fetch(endpoint, {
         method: 'GET',
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(3500),
         headers: {
           Accept: 'application/xml, text/xml, */*',
         },
@@ -394,7 +416,7 @@ const fetchViaRss2Json = async (channelId: string): Promise<YouTubeVideo[] | nul
         title: decodeHtml(item.title) || 'Untitled Video',
         description: item.description || '',
         thumbnail: item.thumbnail || `https://i.ytimg.com/vi/${videoId.trim()}/hqdefault.jpg`,
-        publishedAt: item.pubDate || new Date().toISOString(),
+        publishedAt: normalizePublishedAt(item.pubDate),
         channelTitle: item.author || 'Unknown Channel',
       };
     }).filter((v: YouTubeVideo) => Boolean(v.id));
@@ -411,18 +433,10 @@ const fetchViaRss2Json = async (channelId: string): Promise<YouTubeVideo[] | nul
   }
 };
 
-/**
- * Multi-layer fetchVideos:
- * 1. Try local dev proxy (if on localhost / Vite dev server)
- * 2. Try direct CORS proxies (fetches official YouTube Atom XML feed with latest 15 videos)
- * 3. Try rss2json.com API
- * 4. Try local dev proxy fallback
- * 5. Fallback to localStorage cache
- * 6. Fallback to seed data
- *
- * Guarantees that valid videos are NEVER wiped out with an empty state and new videos are fetched immediately.
- */
-export const fetchVideos = async (channelId: string): Promise<YouTubeVideo[]> => {
+// Track in-flight requests per channel so prefetch + navigation share a single network call
+const inFlightRequests = new Map<string, Promise<YouTubeVideo[]>>();
+
+const executeFetchVideos = async (channelId: string): Promise<YouTubeVideo[]> => {
   // 1. Try Vite dev proxy first if in development mode
   if (import.meta.env.DEV) {
     const devVideos = await fetchViaDevProxy(channelId);
@@ -432,40 +446,55 @@ export const fetchVideos = async (channelId: string): Promise<YouTubeVideo[]> =>
     }
   }
 
-  // 2. Try direct CORS proxies (fast, reliable Atom XML parsing from YouTube)
-  const corsVideos = await fetchViaCorsProxy(channelId);
-  if (corsVideos && corsVideos.length > 0) {
-    setCachedVideos(channelId, corsVideos);
-    return corsVideos;
-  }
-
-  // 3. Try rss2json API
+  // 2. Try rss2json API first in production (fast ~200ms, returns fresh JSON feed)
   const rss2JsonVideos = await fetchViaRss2Json(channelId);
   if (rss2JsonVideos && rss2JsonVideos.length > 0) {
     setCachedVideos(channelId, rss2JsonVideos);
     return rss2JsonVideos;
   }
 
-  // 4. If running in production but Vite dev proxy wasn't tried, attempt it as secondary fallback (e.g. if served locally or preview)
-  if (!import.meta.env.DEV) {
-    const devProxyFallback = await fetchViaDevProxy(channelId);
-    if (devProxyFallback && devProxyFallback.length > 0) {
-      setCachedVideos(channelId, devProxyFallback);
-      return devProxyFallback;
-    }
+  // 3. Fallback to public CORS proxy for direct YouTube Atom XML
+  const corsVideos = await fetchViaCorsProxy(channelId);
+  if (corsVideos && corsVideos.length > 0) {
+    setCachedVideos(channelId, corsVideos);
+    return corsVideos;
   }
 
-  // 5. Network failed or offline: Fallback to persistent localStorage cache
+  // 4. Network failed or offline: Fallback to persistent localStorage cache
   const cached = getCachedVideos(channelId, Infinity);
   if (cached && cached.length > 0) {
     console.info(`[YouTube] Network unavailable. Serving ${cached.length} videos from persistent cache.`);
     return cached;
   }
 
-  // 6. If fresh visit and no cache exists: Fallback to seed videos
+  // 5. If fresh visit and no cache exists: Fallback to seed videos
   const fallback = FALLBACK_VIDEOS[channelId] || [];
   console.info(`[YouTube] Network unavailable and no cache found. Serving ${fallback.length} fallback seed videos.`);
   return fallback;
+};
+
+/**
+ * Multi-layer fetchVideos (with in-flight deduplication):
+ * 1. Try local dev proxy (only in DEV mode)
+ * 2. Try rss2json.com API (primary in production)
+ * 3. Try CORS proxy fallback (api.allorigins.win with short timeout)
+ * 4. Fallback to persistent localStorage cache
+ * 5. Fallback to seed data
+ *
+ * Guarantees that valid videos are NEVER wiped out with an empty state and new videos are fetched quickly.
+ */
+export const fetchVideos = async (channelId: string): Promise<YouTubeVideo[]> => {
+  const existing = inFlightRequests.get(channelId);
+  if (existing) {
+    return existing;
+  }
+
+  const request = executeFetchVideos(channelId).finally(() => {
+    inFlightRequests.delete(channelId);
+  });
+
+  inFlightRequests.set(channelId, request);
+  return request;
 };
 
 /**

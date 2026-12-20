@@ -1,43 +1,85 @@
-import { useQuery } from '@tanstack/react-query';
+import { QueryClient, useQuery } from '@tanstack/react-query';
 import {
   CHANNELS,
   CONFIGURED_PLAYLISTS,
+  CACHE_TTL_MS,
   ChannelTag,
   YouTubeVideo,
   YouTubePlaylist,
   fetchRSSVideos,
   fetchRSSPlaylistVideos,
+  getCachedEntry,
   getInitialVideos,
 } from '@/lib/youtube';
 
-const REFRESH_INTERVAL = 5 * 60 * 1000; // 5 minutes background poll to keep updated
+const REFRESH_INTERVAL = CACHE_TTL_MS; // 5 minutes cache freshness & background refresh
+
+const fetchChannelVideos = async (channelTag: ChannelTag): Promise<YouTubeVideo[]> => {
+  const channel = Object.values(CHANNELS).find(c => c.tag === channelTag);
+  if (!channel) {
+    console.warn(`Channel not found for tag: ${channelTag}`);
+    return [];
+  }
+
+  try {
+    const videos = await fetchRSSVideos(channel.id);
+    if (videos && videos.length > 0) {
+      return videos;
+    }
+    return getInitialVideos(channel.id);
+  } catch (error) {
+    console.error('Error fetching YouTube videos, using fallback:', error);
+    return getInitialVideos(channel.id);
+  }
+};
 
 export const useYouTubeVideos = (channelTag: ChannelTag) => {
   const channel = Object.values(CHANNELS).find(c => c.tag === channelTag);
+  const cachedEntry = channel ? getCachedEntry(channel.id) : null;
 
   return useQuery<YouTubeVideo[]>({
     queryKey: ['youtube-videos', channelTag],
-    queryFn: async () => {
-      if (!channel) {
-        console.warn(`Channel not found for tag: ${channelTag}`);
-        return [];
-      }
-
-      try {
-        const videos = await fetchRSSVideos(channel.id);
-        if (videos && videos.length > 0) {
-          return videos;
-        }
-        return getInitialVideos(channel.id);
-      } catch (error) {
-        console.error('Error fetching YouTube videos, using fallback:', error);
-        return getInitialVideos(channel.id);
-      }
-    },
-    staleTime: 0,
-    refetchOnMount: 'always',
+    queryFn: () => fetchChannelVideos(channelTag),
+    initialData: cachedEntry?.videos,
+    initialDataUpdatedAt: cachedEntry?.timestamp,
+    staleTime: REFRESH_INTERVAL,
+    refetchOnMount: true,
     refetchInterval: REFRESH_INTERVAL,
-    refetchOnWindowFocus: true,
+    refetchOnWindowFocus: false,
+  });
+};
+
+/**
+ * Prefetch both channels into React Query cache when the site opens.
+ * Skips the network if localStorage cache is still fresh (< 5 min).
+ */
+export const prefetchYouTubeChannels = (queryClient: QueryClient): void => {
+  Object.values(CHANNELS).forEach((channel) => {
+    const cachedEntry = getCachedEntry(channel.id);
+    const isFresh =
+      cachedEntry !== null &&
+      cachedEntry.timestamp > 0 &&
+      Date.now() - cachedEntry.timestamp < REFRESH_INTERVAL;
+
+    if (isFresh) {
+      queryClient.setQueryData(['youtube-videos', channel.tag], cachedEntry.videos, {
+        updatedAt: cachedEntry.timestamp,
+      });
+      return;
+    }
+
+    // Seed stale cache so opening a card renders immediately while refetching
+    if (cachedEntry) {
+      queryClient.setQueryData(['youtube-videos', channel.tag], cachedEntry.videos, {
+        updatedAt: cachedEntry.timestamp,
+      });
+    }
+
+    void queryClient.prefetchQuery({
+      queryKey: ['youtube-videos', channel.tag],
+      queryFn: () => fetchChannelVideos(channel.tag),
+      staleTime: REFRESH_INTERVAL,
+    });
   });
 };
 

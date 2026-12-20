@@ -2,12 +2,14 @@ import {
   fetchVideos,
   fetchChannelInfo,
   getInitialVideos,
+  getCachedEntry,
+  CACHE_TTL_MS,
   CHANNELS as SERVICE_CHANNELS,
   YouTubeVideo,
   YouTubeChannel
 } from '@/services/youtubeService';
 
-export { getInitialVideos };
+export { getInitialVideos, getCachedEntry, CACHE_TTL_MS };
 
 // Channel IDs
 export const CHANNELS = {
