@@ -4,12 +4,10 @@ import {
   getInitialVideos,
   CHANNELS as SERVICE_CHANNELS,
   YouTubeVideo,
-  YouTubeChannel,
-  VideoTag
+  YouTubeChannel
 } from '@/services/youtubeService';
 
 export { getInitialVideos };
-export type { YouTubeVideo, VideoTag };
 
 // Channel IDs
 export const CHANNELS = {
@@ -39,6 +37,15 @@ export const CONFIGURED_PLAYLISTS: Record<ChannelTag, string[]> = {
 
 export type ChannelKey = keyof typeof CHANNELS;
 export type ChannelTag = typeof CHANNELS[ChannelKey]['tag'];
+
+export interface YouTubeVideo {
+  id: string;
+  title: string;
+  description: string;
+  thumbnail: string;
+  publishedAt: string;
+  channelTitle: string;
+}
 
 export interface YouTubePlaylist {
   id: string;
