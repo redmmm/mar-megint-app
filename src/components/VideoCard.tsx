@@ -3,6 +3,7 @@ import { YouTubeVideo } from '@/lib/youtube';
 import { formatDistanceToNow } from 'date-fns';
 import { hu } from 'date-fns/locale';
 import { cn } from '@/lib/utils';
+import { GradientText } from '@/components/GradientText';
 
 interface VideoCardProps {
   video: YouTubeVideo;
@@ -63,10 +64,10 @@ export const VideoCard = ({ video, variant = 'a', featured = false }: VideoCardP
       {/* Info */}
       <div className={cn('p-4', featured && 'p-6')}>
         <h3 className={cn(
-          'font-semibold line-clamp-2 mb-2 text-gradient transition-colors',
+          'font-semibold line-clamp-2 mb-2 text-white transition-colors',
           featured ? 'text-lg md:text-xl' : 'text-sm'
         )}>
-          {video.title}
+          <GradientText text={video.title} />
         </h3>
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <Clock className="w-3 h-3" />

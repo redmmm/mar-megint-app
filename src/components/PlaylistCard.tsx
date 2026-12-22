@@ -1,6 +1,7 @@
 import { ListVideo, Play } from 'lucide-react';
 import { YouTubePlaylist } from '@/lib/youtube';
 import { cn } from '@/lib/utils';
+import { GradientText } from '@/components/GradientText';
 
 interface PlaylistCardProps {
   playlist: YouTubePlaylist;
@@ -36,8 +37,8 @@ export const PlaylistCard = ({ playlist, variant = 'a' }: PlaylistCardProps) => 
         
         {/* Info */}
         <div className="flex-1 min-w-0">
-          <h3 className="font-semibold text-sm line-clamp-2 mb-1 text-gradient">
-            {playlist.title}
+          <h3 className="font-semibold text-sm line-clamp-2 mb-1 text-white">
+            <GradientText text={playlist.title} />
           </h3>
           <p className="text-xs text-muted-foreground line-clamp-2">
             {playlist.description || 'Lejátszási lista'}
